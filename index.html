@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>A Heart of Lilies</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%;
+      background: #040204;
+      display: grid; place-items: center;
+      overflow: hidden;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    canvas {
+      width: min(100vw, 1080px);
+      height: auto;
+      max-height: 100vh;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene" width="1080" height="870"></canvas>
+  <script>
+    const canvas = document.getElementById("scene");
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width, H = canvas.height;
+    const DURATION = 15.0;
+    const TAU = Math.PI * 2;
+    const chars = "BouquetPaperLeavesLilyRibbonPetalsLightMathHeart";
+
+    const half = [
+      [.36, .50, .31], [.76, .27, .29], [.40, .04, .31],
+      [.74, -.17, .28], [.42, -.45, .30]
+    ];
+    const middle = [[0, .21, .29], [0, -.24, .31], [0, -.67, .29], [0, -.94, .18]];
+    const spots = [...half.flatMap(([x, y, r]) => [[-x, y, r], [x, y, r]]), ...middle];
+
+    const petals = Array.from({ length: 48 }, (_, i) => ({
+      x: ((i * 73) % 200) / 100 - 1,
+      phase: (i * 0.19) % 1,
+      speed: 0.065 + (i % 7) * 0.011,
+      size: 4 + (i % 5) * 1.4,
+      sway: 0.4 + (i % 9) * 0.15
+    }));
+
+    function smooth(a, b, x) {
+      const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    }
+
+    function heartXY(t) {
+      const x = Math.pow(Math.sin(t), 3);
+      const y = (13 * Math.cos(t) - 5 * Math.cos(2 * t)
+        - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 16;
+      return [x, y];
+    }
+
+    function drawLily(cx, cy, radius, bloom, sway) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(sway);
+      for (let i = 0; i < 6; i++) {
+        ctx.save();
+        ctx.rotate((TAU * i) / 6 + (i % 2) * 0.08);
+        const len = radius * (0.45 + 0.55 * bloom);
+        const wid = radius * (i % 2 === 0 ? 0.36 : 0.28) * bloom;
+        const grad = ctx.createLinearGradient(0, 0, 0, -len);
+        grad.addColorStop(0, "rgba(110,145,45,0.95)");
+        grad.addColorStop(0.35, "rgba(215,95,145,0.92)");
+        grad.addColorStop(1, "rgba(245,235,240,0.98)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(-wid, -len * 0.55, 0, -len);
+        ctx.quadraticCurveTo(wid, -len * 0.55, 0, 0);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.fillStyle = "rgba(195,85,35,0.95)";
+      for (let i = 0; i < 6; i++) {
+        const a = (TAU * i) / 6;
+        ctx.beginPath();
+        ctx.arc(Math.cos(a) * radius * 0.16 * bloom, Math.sin(a) * radius * 0.16 * bloom, 2.4, 0, TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function render(nowMs) {
+      const t = (nowMs / 1000) % DURATION;
+      const sway = 0.08 * Math.sin((TAU * t) / 7.5);
+
+      const bg = ctx.createRadialGradient(W * 0.5, H * 0.45, 30, W * 0.5, H * 0.5, W * 0.7);
+      bg.addColorStop(0, "#240b18");
+      bg.addColorStop(0.55, "#0d040a");
+      bg.addColorStop(1, "#040204");
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, W, H);
+
+      // Kertas buket & pita pink
+      ctx.save();
+      ctx.globalAlpha = smooth(0.0, 1.4, t) * 0.85;
+      ctx.fillStyle = "#c8c2c0";
+      ctx.beginPath();
+      ctx.moveTo(W * 0.24, H * 0.36);
+      ctx.lineTo(W * 0.76, H * 0.36);
+      ctx.lineTo(W * 0.55, H * 0.93);
+      ctx.lineTo(W * 0.45, H * 0.93);
+      ctx.closePath();
+      ctx.fill();
+      if (t > 6.0) {
+        ctx.globalAlpha = smooth(6.0, 7.2, t);
+        ctx.fillStyle = "#d84b84";
+        ctx.fillRect(W * 0.44, H * 0.73, W * 0.12, 18);
+      }
+      ctx.restore();
+
+      // Bingkai hati dari daun
+      ctx.save();
+      ctx.globalAlpha = smooth(1.6, 3.2, t);
+      for (let i = 0; i < 90; i++) {
+        const [hx, hy] = heartXY((TAU * i) / 90);
+        ctx.fillStyle = i % 3 === 0 ? "#4d7c38" : "#25441c";
+        ctx.beginPath();
+        ctx.arc(W * 0.5 + hx * 340, H * 0.47 - hy * 310, 9, 0, TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Buket bunga lily
+      spots.forEach(([sx, sy, sr], idx) => {
+        const grow = smooth(2.8 + idx * 0.14, 4.4 + idx * 0.14, t);
+        if (grow <= 0) return;
+        drawLily(W * 0.5 + sx * 290, H * 0.47 - sy * 270, sr * 155 * grow, grow, sway);
+      });
+
+      // Kelopak jatuh
+      if (t > 7.8) {
+        ctx.save();
+        ctx.globalAlpha = smooth(7.8, 9.2, t) * 0.85;
+        ctx.fillStyle = "#f2a7c6";
+        for (const p of petals) {
+          const y = ((p.phase + t * p.speed) % 1) * H;
+          const x = ((p.x * 0.5 + 0.5) * W) + Math.sin(t * p.sway + p.phase * 10) * 26;
+          ctx.beginPath();
+          ctx.ellipse(x, y, p.size * 1.4, p.size * 0.65, t + p.phase * 6, 0, TAU);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Overlay karakter tipis
+      ctx.save();
+      ctx.globalAlpha = 0.08;
+      ctx.fillStyle = "#ffdbe9";
+      ctx.font = "10px monospace";
+      for (let r = 0; r < H; r += 24) {
+        for (let c = 0; c < W; c += 24) {
+          ctx.fillText(chars[(r + c + Math.floor(t * 6)) % chars.length], c, r);
+        }
+      }
+      ctx.restore();
+
+      requestAnimationFrame(render);
+    }
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
