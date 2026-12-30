@@ -454,7 +454,8 @@ def unit(v):
 
 
 def film(light):
-    tone = (1 - np.exp(-1.35 * light)) ** (1 / 2.2)
+    safe = np.nan_to_num(np.maximum(light, 0.0), nan=0.0, posinf=10.0, neginf=0.0)
+    tone = np.maximum(1 - np.exp(-1.35 * safe), 0.0) ** (1 / 2.2)
     return tone * (0.45 + 0.55 * tone * (3 - 2 * tone))
 
 
