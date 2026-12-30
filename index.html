@@ -11,161 +11,272 @@
       background: #040204;
       display: grid; place-items: center;
       overflow: hidden;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
     canvas {
       width: min(100vw, 1080px);
       height: auto;
       max-height: 100vh;
+      image-rendering: pixelated;
     }
   </style>
 </head>
 <body>
-  <canvas id="scene" width="1080" height="870"></canvas>
+  <canvas id="out" width="1080" height="870"></canvas>
   <script>
-    const canvas = document.getElementById("scene");
-    const ctx = canvas.getContext("2d");
-    const W = canvas.width, H = canvas.height;
-    const DURATION = 15.0;
-    const TAU = Math.PI * 2;
-    const chars = "BouquetPaperLeavesLilyRibbonPetalsLightMathHeart";
+    const COLS = 180, ROWS = 145, CW = 6, CH = 8;
+    const DURATION = 15.0, GUST = 13.7;
+    const TAU = Math.PI * 2, GOLDEN = TAU * 0.381966;
+    const NECK = -1.36, ZOOM = 390, EYE = 7.0, MIDDLE = -0.462;
+    const STORY = { paper: 0.0, leaves: 2.1, lily: 3.2, ribbon: 6.6, petals: 8.3, light: 10.5 };
 
-    const half = [
-      [.36, .50, .31], [.76, .27, .29], [.40, .04, .31],
-      [.74, -.17, .28], [.42, -.45, .30]
+    const out = document.getElementById("out");
+    const octx = out.getContext("2d");
+
+    // Buffer resolusi sel (180x145) untuk shading & depth ala main.py
+    const buf = document.createElement("canvas");
+    buf.width = COLS; buf.height = ROWS;
+    const bctx = buf.getContext("2d");
+    const img = bctx.createImageData(COLS, ROWS);
+
+    // Stencil karakter (mirip font monospace di main.py)
+    const stencil = document.createElement("canvas");
+    stencil.width = out.width; stencil.height = out.height;
+    const sctx = stencil.getContext("2d");
+    sctx.fillStyle = "#000";
+    sctx.fillRect(0, 0, stencil.width, stencil.height);
+    sctx.fillStyle = "#fff";
+    sctx.font = "10px Consolas, Menlo, monospace";
+    const glyphs = "BouquetPaperLeavesLilyRibbonPetalsLightMathHeartSinCos";
+    for (let k = 0; k < COLS * ROWS; k++) {
+      const ch = glyphs[k % glyphs.length];
+      sctx.fillText(ch, (k % COLS) * CW, ((k / COLS) | 0) * CH + 8);
+    }
+    const inkData = sctx.getImageData(0, 0, stencil.width, stencil.height).data;
+
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const smooth = (a, b, x) => {
+      const t = clamp((x - a) / (b - a), 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+    const mix3 = (a, b, t) => [
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
     ];
-    const middle = [[0, .21, .29], [0, -.24, .31], [0, -.67, .29], [0, -.94, .18]];
-    const spots = [...half.flatMap(([x, y, r]) => [[-x, y, r], [x, y, r]]), ...middle];
+    const heartXY = (t) => [
+      Math.pow(Math.sin(t), 3),
+      (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 16
+    ];
 
-    const petals = Array.from({ length: 48 }, (_, i) => ({
-      x: ((i * 73) % 200) / 100 - 1,
-      phase: (i * 0.19) % 1,
-      speed: 0.065 + (i % 7) * 0.011,
-      size: 4 + (i % 5) * 1.4,
-      sway: 0.4 + (i % 9) * 0.15
+    function bed() {
+      const half = [
+        [.36, .50, .31], [.76, .27, .29], [.40, .04, .31],
+        [.74, -.17, .28], [.42, -.45, .30]
+      ];
+      const mid = [[0, .21, .29], [0, -.24, .31], [0, -.67, .29], [0, -.94, .18]];
+      const res = [];
+      for (const [x, y, r] of half) { res.push([-x, y, r], [x, y, r]); }
+      res.push(...mid);
+      return res.sort((a, b) => a[1] - b[1]);
+    }
+
+    // Bangun cloud titik 3D (kertas berlipat, daun hati, lily 6 kelopak + putik, pita, kelopak jatuh)
+    const points = [];
+    const C_PAPER = [0.72, 0.70, 0.69], C_MOSS = [0.02, 0.08, 0.03], C_FERN = [0.12, 0.25, 0.08];
+    const C_WHITE = [0.78, 0.74, 0.76], C_PINK = [0.70, 0.22, 0.39], C_THROAT = [0.30, 0.36, 0.11];
+    const C_ANTHER = [0.50, 0.14, 0.04], C_SATIN = [0.68, 0.14, 0.35];
+
+    function pushGrid(part, birth, fn, stepsU, stepsV, baseColor, gloss = 0) {
+      for (let i = 0; i < stepsU; i++) {
+        const u = i / (stepsU - 1);
+        for (let j = 0; j < stepsV; j++) {
+          const v = (j / (stepsV - 1)) * 2 - 1;
+          const p = fn(u, v);
+          points.push({ part, birth, x: p.x, y: p.y, z: p.z, col: p.col || baseColor, gloss });
+        }
+      }
+    }
+
+    // 1. Kertas buket berlipat
+    for (let layer = 0; layer < 3; layer++) {
+      pushGrid("paper", STORY.paper + layer * 0.15, (v, u) => {
+        const turn = Math.PI * u + 0.35 * (layer - 1);
+        const back = 0.5 - 0.5 * Math.cos(turn);
+        const reach = 0.24 + 1.22 * Math.pow(back, 0.7) - 0.06 * layer;
+        const climb = v * (reach + 0.03 * Math.sin(5 * turn + 2 * layer));
+        const pleat = Math.sin(19 * turn + 3 * Math.sin(2 * turn) + layer);
+        const flare = (0.12 + 0.03 * layer * v + 0.80 * Math.pow(Math.max(0, climb), 0.85))
+          * (1 + 0.04 * pleat * (1 - 0.5 * v));
+        const lip = 0.09 * smooth(0.85, 1.0, v);
+        const s = 0.78 + 0.18 * pleat + 0.30 * smooth(0.965, 0.98, v);
+        return {
+          x: Math.sin(turn) * (flare + lip * back),
+          y: NECK + climb,
+          z: Math.cos(turn) * (0.10 + 0.34 * climb + lip) - 0.25 * climb,
+          col: [C_PAPER[0] * s, C_PAPER[1] * s, C_PAPER[2] * s]
+        };
+      }, 18, 28, C_PAPER);
+    }
+
+    // 2. Daun & bingkai hati
+    for (let k = 0; k < 180; k++) {
+      const t = (TAU * k) / 180;
+      const [hx, hy] = heartXY(t);
+      const rJitter = 0.95 + 0.16 * Math.sin(k * 7.3);
+      points.push({
+        part: "leaves", birth: STORY.leaves + (k % 12) * 0.04,
+        x: hx * 1.02 * rJitter, y: hy * 0.96 * rJitter + 0.04,
+        z: 0.08 * Math.sin(k * 2.1),
+        col: mix3(C_MOSS, C_FERN, 0.3 + 0.7 * ((k % 5) / 4)),
+        gloss: 0.12
+      });
+    }
+
+    // 3. Bunga-bunga lily
+    bed().forEach(([bx, by, size], k) => {
+      const bz = 0.40 - 0.32 * (bx * bx + by * by);
+      const birth = STORY.lily + k * 0.14;
+      for (let i = 0; i < 6; i++) {
+        const phi = (TAU * i) / 6 + (k * 0.4);
+        const width = i % 2 === 0 ? 0.34 : 0.25;
+        pushGrid("lily", birth, (s, u) => {
+          const shape = Math.pow(Math.sin(Math.PI * (0.06 + 0.94 * s) ** 0.88), 0.78);
+          const across = u * width * shape;
+          const r = (0.06 + (0.22 + 0.95 * (s ** 1.35)) * 0.83) * size;
+          const h = ((0.72 * s - 0.44 * (s ** 2.6)) * 0.95 - 0.18 + 0.09 * u * u * shape) * size;
+          const px = r * Math.cos(phi) - across * Math.sin(phi) * size;
+          const py = r * Math.sin(phi) + across * Math.cos(phi) * size;
+          const blush = smooth(0.95, 0.2, Math.abs(u)) * smooth(0.95, 0.3, s);
+          let col = mix3(C_WHITE, C_PINK, 0.78 * blush);
+          col = mix3(col, C_THROAT, smooth(0.28, 0.06, s) * Math.exp(-(u / 0.35) ** 2));
+          return { x: bx + px, y: by + py, z: bz + h, col };
+        }, 7, 7, C_WHITE);
+      }
+      // Putik/benang sari
+      for (let i = 0; i < 6; i++) {
+        const a = (TAU * i) / 6 + k;
+        points.push({
+          part: "lily", birth,
+          x: bx + Math.cos(a) * 0.14 * size,
+          y: by + Math.sin(a) * 0.14 * size,
+          z: bz + 0.22 * size, col: C_ANTHER
+        });
+      }
+    });
+
+    // 4. Pita satin
+    for (const sign of [-1, 1]) {
+      pushGrid("ribbon", STORY.ribbon, (s, u) => {
+        const loop = Math.sin(Math.PI * s);
+        return {
+          x: sign * (0.03 + 0.34 * (loop ** 0.8)),
+          y: NECK + 0.10 * loop - 0.065 * Math.sin(TAU * s) + u * (0.032 + 0.068 * (loop ** 0.7)),
+          z: 0.20 + 0.13 * Math.sin(TAU * s),
+          col: C_SATIN
+        };
+      }, 12, 5, C_SATIN, 0.55);
+    }
+
+    // 5. Kelopak jatuh
+    const petalSeed = Array.from({ length: 48 }, (_, i) => ({
+      x: ((i * 97) % 260) / 100 - 1.3,
+      z: ((i * 53) % 140) / 100 - 0.9,
+      phase: (i * 0.17) % 1,
+      speed: 0.08 + (i % 6) * 0.015
     }));
 
-    function smooth(a, b, x) {
-      const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-      return t * t * (3 - 2 * t);
-    }
+    const zbuf = new Float32Array(COLS * ROWS);
+    const toneMap = (v) => {
+      const s = clamp(v, 0, 10);
+      const t = Math.pow(Math.max(0, 1 - Math.exp(-1.35 * s)), 1 / 2.2);
+      return t * (0.45 + 0.55 * t * (3 - 2 * t));
+    };
 
-    function heartXY(t) {
-      const x = Math.pow(Math.sin(t), 3);
-      const y = (13 * Math.cos(t) - 5 * Math.cos(2 * t)
-        - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 16;
-      return [x, y];
-    }
+    function frame(now) {
+      const sec = (now / 1000) % DURATION;
+      const sway = 0.21 * Math.sin((TAU * sec) / 7.5);
+      const cs = Math.cos(sway), ss = Math.sin(sway);
+      const glow = 0.25 + 0.75 * (smooth(STORY.light, STORY.light + 1.6, sec) - (1 - smooth(GUST, DURATION - 0.1, sec)));
 
-    function drawLily(cx, cy, radius, bloom, sway) {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(sway);
-      for (let i = 0; i < 6; i++) {
-        ctx.save();
-        ctx.rotate((TAU * i) / 6 + (i % 2) * 0.08);
-        const len = radius * (0.45 + 0.55 * bloom);
-        const wid = radius * (i % 2 === 0 ? 0.36 : 0.28) * bloom;
-        const grad = ctx.createLinearGradient(0, 0, 0, -len);
-        grad.addColorStop(0, "rgba(110,145,45,0.95)");
-        grad.addColorStop(0.35, "rgba(215,95,145,0.92)");
-        grad.addColorStop(1, "rgba(245,235,240,0.98)");
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.quadraticCurveTo(-wid, -len * 0.55, 0, -len);
-        ctx.quadraticCurveTo(wid, -len * 0.55, 0, 0);
-        ctx.fill();
-        ctx.restore();
-      }
-      ctx.fillStyle = "rgba(195,85,35,0.95)";
-      for (let i = 0; i < 6; i++) {
-        const a = (TAU * i) / 6;
-        ctx.beginPath();
-        ctx.arc(Math.cos(a) * radius * 0.16 * bloom, Math.sin(a) * radius * 0.16 * bloom, 2.4, 0, TAU);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
-
-    function render(nowMs) {
-      const t = (nowMs / 1000) % DURATION;
-      const sway = 0.08 * Math.sin((TAU * t) / 7.5);
-
-      const bg = ctx.createRadialGradient(W * 0.5, H * 0.45, 30, W * 0.5, H * 0.5, W * 0.7);
-      bg.addColorStop(0, "#240b18");
-      bg.addColorStop(0.55, "#0d040a");
-      bg.addColorStop(1, "#040204");
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, W, H);
-
-      // Kertas buket & pita pink
-      ctx.save();
-      ctx.globalAlpha = smooth(0.0, 1.4, t) * 0.85;
-      ctx.fillStyle = "#c8c2c0";
-      ctx.beginPath();
-      ctx.moveTo(W * 0.24, H * 0.36);
-      ctx.lineTo(W * 0.76, H * 0.36);
-      ctx.lineTo(W * 0.55, H * 0.93);
-      ctx.lineTo(W * 0.45, H * 0.93);
-      ctx.closePath();
-      ctx.fill();
-      if (t > 6.0) {
-        ctx.globalAlpha = smooth(6.0, 7.2, t);
-        ctx.fillStyle = "#d84b84";
-        ctx.fillRect(W * 0.44, H * 0.73, W * 0.12, 18);
-      }
-      ctx.restore();
-
-      // Bingkai hati dari daun
-      ctx.save();
-      ctx.globalAlpha = smooth(1.6, 3.2, t);
-      for (let i = 0; i < 90; i++) {
-        const [hx, hy] = heartXY((TAU * i) / 90);
-        ctx.fillStyle = i % 3 === 0 ? "#4d7c38" : "#25441c";
-        ctx.beginPath();
-        ctx.arc(W * 0.5 + hx * 340, H * 0.47 - hy * 310, 9, 0, TAU);
-        ctx.fill();
-      }
-      ctx.restore();
-
-      // Buket bunga lily
-      spots.forEach(([sx, sy, sr], idx) => {
-        const grow = smooth(2.8 + idx * 0.14, 4.4 + idx * 0.14, t);
-        if (grow <= 0) return;
-        drawLily(W * 0.5 + sx * 290, H * 0.47 - sy * 270, sr * 155 * grow, grow, sway);
-      });
-
-      // Kelopak jatuh
-      if (t > 7.8) {
-        ctx.save();
-        ctx.globalAlpha = smooth(7.8, 9.2, t) * 0.85;
-        ctx.fillStyle = "#f2a7c6";
-        for (const p of petals) {
-          const y = ((p.phase + t * p.speed) % 1) * H;
-          const x = ((p.x * 0.5 + 0.5) * W) + Math.sin(t * p.sway + p.phase * 10) * 26;
-          ctx.beginPath();
-          ctx.ellipse(x, y, p.size * 1.4, p.size * 0.65, t + p.phase * 6, 0, TAU);
-          ctx.fill();
-        }
-        ctx.restore();
+      zbuf.fill(-1e9);
+      const data = img.data;
+      // Latar malam + haze hangat
+      for (let i = 0; i < COLS * ROWS; i++) {
+        const y = (i / COLS) | 0;
+        const floor = smooth(ROWS - 1, ROWS * 0.62, y);
+        const r = toneMap(0.003 + 0.08 * glow * floor) * 255;
+        const g = toneMap(0.002 + 0.035 * glow * floor) * 255;
+        const b = toneMap(0.0025 + 0.05 * glow * floor) * 255;
+        const o = i * 4;
+        data[o] = r; data[o + 1] = g; data[o + 2] = b; data[o + 3] = 255;
       }
 
-      // Overlay karakter tipis
-      ctx.save();
-      ctx.globalAlpha = 0.08;
-      ctx.fillStyle = "#ffdbe9";
-      ctx.font = "10px monospace";
-      for (let r = 0; r < H; r += 24) {
-        for (let c = 0; c < W; c += 24) {
-          ctx.fillText(chars[(r + c + Math.floor(t * 6)) % chars.length], c, r);
+      // Proyeksi titik 3D
+      for (let i = 0; i < points.length; i++) {
+        const p = points[i];
+        const come = smooth(0, 0.9, sec - p.birth);
+        if (come <= 0.01) continue;
+        const gone = smooth(0, 0.75, sec - GUST - ((i % 10) * 0.03));
+        const vis = Math.min(come, 1 - gone);
+        if (vis <= 0.02) continue;
+
+        const far = 1 - vis;
+        const x0 = p.x * cs + p.z * ss;
+        const z0 = p.z * cs - p.x * ss + far * 0.35;
+        const y0 = p.y + far * 0.6 * Math.sin(i * 1.7 + sec);
+        const scale = (ZOOM * EYE) / (EYE - z0);
+        const px = (x0 * scale / CW + COLS / 2) | 0;
+        const py = (ROWS / 2 - (y0 - MIDDLE) * scale / CH) | 0;
+        if (px < 0 || px >= COLS || py < 0 || py >= ROWS) continue;
+
+        const idx = py * COLS + px;
+        if (z0 > zbuf[idx]) {
+          zbuf[idx] = z0;
+          const shade = (0.55 + 0.45 * clamp((x0 * 0.5 + y0 * 0.5 + z0) * 0.5 + 0.5, 0.2, 1.2)) * (0.8 + 0.35 * glow);
+          const o = idx * 4;
+          data[o] = clamp(toneMap(p.col[0] * shade * 2.1) * 255, 0, 255);
+          data[o + 1] = clamp(toneMap(p.col[1] * shade * 2.0) * 255, 0, 255);
+          data[o + 2] = clamp(toneMap(p.col[2] * shade * 2.05) * 255, 0, 255);
         }
       }
-      ctx.restore();
 
-      requestAnimationFrame(render);
+      // Kelopak jatuh 3D
+      if (sec > STORY.petals) {
+        const pVis = smooth(STORY.petals, STORY.petals + 1.5, sec);
+        for (const pt of petalSeed) {
+          const fall = (pt.phase + sec * pt.speed) % 1;
+          const y0 = 1.1 - 3.0 * fall;
+          const x0 = pt.x + 0.12 * Math.sin(TAU * sec + pt.phase * 6);
+          const z0 = pt.z;
+          const scale = (ZOOM * EYE) / (EYE - z0);
+          const px = (x0 * scale / CW + COLS / 2) | 0;
+          const py = (ROWS / 2 - (y0 - MIDDLE) * scale / CH) | 0;
+          if (px < 0 || px >= COLS || py < 0 || py >= ROWS) continue;
+          const idx = py * COLS + px;
+          const o = idx * 4;
+          data[o] = clamp(data[o] + 150 * pVis, 0, 255);
+          data[o + 1] = clamp(data[o + 1] + 55 * pVis, 0, 255);
+          data[o + 2] = clamp(data[o + 2] + 105 * pVis, 0, 255);
+        }
+      }
+
+      bctx.putImageData(img, 0, 0);
+      octx.clearRect(0, 0, out.width, out.height);
+      octx.drawImage(buf, 0, 0, out.width, out.height);
+
+      // Terapkan efek stencil karakter halus
+      const frameImg = octx.getImageData(0, 0, out.width, out.height);
+      const fd = frameImg.data;
+      for (let i = 0; i < fd.length; i += 4) {
+        const ink = (inkData[i] / 255) * 0.55 + 0.65;
+        fd[i] = clamp(fd[i] * ink, 0, 255);
+        fd[i + 1] = clamp(fd[i + 1] * ink, 0, 255);
+        fd[i + 2] = clamp(fd[i + 2] * ink, 0, 255);
+      }
+      octx.putImageData(frameImg, 0, 0);
+      requestAnimationFrame(frame);
     }
-    requestAnimationFrame(render);
+    requestAnimationFrame(frame);
   </script>
 </body>
 </html>
